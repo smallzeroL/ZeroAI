@@ -42,7 +42,7 @@ IMAGEN_MODEL_FAST = 'imagen-4.0-fast-generate-001'
 IMAGEN_MODEL_STANDARD = 'imagen-4.0-generate-001'
 IMAGEN_MODEL_ULTRA = 'imagen-4.0-ultra-generate-001'
 # Z-Image Turbo API 設定
-Z_IMAGE_TURBO_MODEL = 'zt_1MLkE94tj4qCZwqpEN1Z1EWN4bqCaClDeYreqvrKNkY'
+Z_IMAGE_TURBO_MODEL = ''
 Z_IMAGE_TURBO_API_URL = 'http://localhost:6969'  # Z-Image Turbo API 服務地址
 Z_IMAGE_TURBO_API_KEY = 'your-secret-api-key-change-this'  # API Key（請修改為實際的 API Key）
 Z_IMAGE_TURBO_ENABLED = False  # 是否啟用 Z-Image Turbo
