@@ -1,0 +1,5 @@
+# ZeroAI 開源版相依套件
+discord.py>=2.4
+google-genai
+Pillow
+aiohttp

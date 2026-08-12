@@ -1,0 +1,15 @@
+# 機密：絕不提交
+.env
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 執行期資料
+*.db
+*.db-shm
+*.db-wal

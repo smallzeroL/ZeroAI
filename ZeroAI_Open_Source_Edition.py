@@ -20,11 +20,25 @@ VERTEX_AI_AVAILABLE = False
 ImageGenerationModel = None
 
 
+# ============================================================
+# 版本資訊
+# ============================================================
+BOT_VERSION = "V3.7-OSS"
+BOT_CHANGELOG = """開源版本次新增:
+• /help - 指令說明
+• /model - 切換 Gemini 模型
+• /memory - 開關對話記憶
+• /clear_memory - 清除本伺服器的對話記憶
+• 右鍵選單:翻譯這則訊息、摘要這則訊息
+"""
+
 # --- ⚙️ 設定區域 ---
-DISCORD_TOKEN = ''
+# 建議改用環境變數，避免把金鑰寫進原始碼：
+#   export DISCORD_TOKEN="..."   export GEMINI_API_KEY="..."
+DISCORD_TOKEN = os.getenv('DISCORD_TOKEN', '')
 
 # API Key 設定（開源版僅使用 Gemini API）
-GEMINI_API_KEY = ''  # 正常模式 API Key (Gemini API)
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')  # Gemini API Key
 # 開源版保留變數以兼容舊程式碼路徑，但不啟用 Vertex AI
 VERTEX_AI_API_KEY = ''
 VERTEX_AI_PROJECT_ID = ''
@@ -35,6 +49,13 @@ BOT_START_TIME = time.time()
 # 模型設定
 DEFAULT_MODEL = 'gemini-2.5-flash'
 PREMIUM_MODEL = DEFAULT_MODEL
+# /model 可切換的 Gemini 模型（key -> 顯示名稱）
+TEXT_MODELS = {
+    'gemini-2.5-flash': 'Gemini 2.5 Flash（快速，預設）',
+    'gemini-2.5-pro': 'Gemini 2.5 Pro（較強推理）',
+    'gemini-2.0-flash': 'Gemini 2.0 Flash',
+    'gemini-flash-latest': 'Gemini Flash（最新）',
+}
 IMAGE_MODEL_FLASH = 'gemini-2.5-flash-image'
 IMAGE_MODEL_PRO = IMAGE_MODEL_FLASH
 # Imagen 模型（用於成人圖片生成）
@@ -393,6 +414,38 @@ class Database:
             if not enabled:
                 conn.execute('DELETE FROM conversation_memory WHERE guild_id = ?', (guild_id,))
     
+    def clear_conversation_memory(self, guild_id):
+        """清空某伺服器的對話記憶，回傳清掉幾筆。"""
+        with self.get_connection() as conn:
+            n = conn.execute(
+                'SELECT COUNT(*) FROM conversation_memory WHERE guild_id = ?', (guild_id,)
+            ).fetchone()[0]
+            conn.execute('DELETE FROM conversation_memory WHERE guild_id = ?', (guild_id,))
+            return n
+
+    def get_user_model(self, user_id):
+        """取得使用者選定的模型；沒設定過就用預設。"""
+        with self.get_connection() as conn:
+            conn.execute('''CREATE TABLE IF NOT EXISTS user_model_prefs (
+                                user_id INTEGER PRIMARY KEY,
+                                model_key TEXT NOT NULL)''')
+            row = conn.execute(
+                'SELECT model_key FROM user_model_prefs WHERE user_id = ?', (user_id,)
+            ).fetchone()
+        key = row[0] if row else DEFAULT_MODEL
+        return key if key in TEXT_MODELS else DEFAULT_MODEL
+
+    def set_user_model(self, user_id, model_key):
+        """設定使用者偏好的模型。"""
+        with self.get_connection() as conn:
+            conn.execute('''CREATE TABLE IF NOT EXISTS user_model_prefs (
+                                user_id INTEGER PRIMARY KEY,
+                                model_key TEXT NOT NULL)''')
+            conn.execute(
+                'INSERT OR REPLACE INTO user_model_prefs (user_id, model_key) VALUES (?, ?)',
+                (user_id, model_key)
+            )
+
     def add_conversation_memory(self, guild_id, user_id, user_message, ai_response):
         """新增對話記錄到記憶中"""
         with self.get_connection() as conn:
@@ -1371,6 +1424,114 @@ async def draw(interaction: discord.Interaction, prompt: str):
 @set_prompt.error
 @bind.error
 @unbind.error
+async def _gemini_text(system_prompt: str, user_text: str, model_key: str = None) -> str:
+    """單次文字生成（不帶記憶、不帶工具），給翻譯／摘要這類一次性任務用。"""
+    model_key = model_key if model_key in TEXT_MODELS else DEFAULT_MODEL
+    resp = await client_genai.aio.models.generate_content(
+        model=model_key, contents=[user_text],
+        config=types.GenerateContentConfig(system_instruction=system_prompt),
+    )
+    return (resp.text or "").strip()
+
+
+@client.tree.command(name="help", description="查看 ZeroAI 開源版的指令說明")
+async def help_cmd(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title=f"ZeroAI 開源版 {BOT_VERSION}",
+        description="以 Gemini 為核心的輕量 Discord AI 機器人。",
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="對話",
+        value=("直接 @ 我，或用 `/bind` 綁定頻道後在該頻道說話即可。\n"
+               "支援圖片與檔案附件，可直接丟給我看。"),
+        inline=False)
+    embed.add_field(
+        name="指令",
+        value=("`/model` 切換使用的 Gemini 模型\n"
+               "`/memory` 開關對話記憶\n"
+               "`/clear_memory` 清除本伺服器的對話記憶\n"
+               "`/draw` 生成圖片\n"
+               "`/ping` 查看延遲與狀態\n"
+               "`/bind`、`/unbind` 綁定／解除綁定頻道（管理員）\n"
+               "`/set_prompt` 設定伺服器專屬人設（管理員）"),
+        inline=False)
+    embed.add_field(
+        name="右鍵選單",
+        value="對任何訊息按右鍵 → 應用程式 → 可選「翻譯這則訊息」或「摘要這則訊息」。",
+        inline=False)
+    embed.add_field(name="本版更新", value=BOT_CHANGELOG, inline=False)
+    embed.set_footer(text="開源版僅使用 Gemini；完整版另含多模型與社群管理功能。")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@client.tree.command(name="model", description="切換你要使用的 Gemini 模型")
+@app_commands.describe(model="要使用的模型；留空則查看目前設定")
+@app_commands.choices(model=[
+    app_commands.Choice(name=label, value=key) for key, label in TEXT_MODELS.items()
+])
+async def model_cmd(interaction: discord.Interaction,
+                    model: app_commands.Choice[str] = None):
+    if model is None:
+        cur = db.get_user_model(interaction.user.id)
+        lines = [f"你目前使用：**{TEXT_MODELS.get(cur, cur)}**", "", "可選模型："]
+        lines += [f"• {label}" for label in TEXT_MODELS.values()]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        return
+    db.set_user_model(interaction.user.id, model.value)
+    await interaction.response.send_message(
+        f"已切換為 **{TEXT_MODELS.get(model.value, model.value)}**", ephemeral=True)
+
+
+@client.tree.command(name="memory", description="[伺服器管理員]開關對話記憶功能")
+@app_commands.describe(enabled="開啟後我會參考這個伺服器最近的對話內容")
+@app_commands.checks.has_permissions(administrator=True)
+async def memory_cmd(interaction: discord.Interaction, enabled: bool):
+    db.set_memory_enabled(interaction.guild_id, enabled)
+    note = "已開啟：我會參考最近 10 則對話。" if enabled else "已關閉，並清除既有記錄。"
+    await interaction.response.send_message(f"對話記憶{note}", ephemeral=True)
+
+
+@client.tree.command(name="clear_memory", description="[伺服器管理員]清除本伺服器的對話記憶")
+@app_commands.checks.has_permissions(administrator=True)
+async def clear_memory_cmd(interaction: discord.Interaction):
+    n = db.clear_conversation_memory(interaction.guild_id)
+    await interaction.response.send_message(f"已清除 {n} 筆對話記憶。", ephemeral=True)
+
+
+@client.tree.context_menu(name="翻譯這則訊息")
+async def translate_ctx(interaction: discord.Interaction, message: discord.Message):
+    text = (message.content or "").strip()
+    if not text:
+        await interaction.response.send_message("這則訊息沒有可翻譯的文字。", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        out = await _gemini_text(
+            "你是翻譯助手。將使用者提供的文字翻成繁體中文；"
+            "若原文已是中文則翻成英文。只輸出翻譯結果，不要加任何說明。",
+            text[:4000], db.get_user_model(interaction.user.id))
+        await interaction.followup.send(out[:1900] or "（沒有產生翻譯結果）", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"翻譯失敗：{e}", ephemeral=True)
+
+
+@client.tree.context_menu(name="摘要這則訊息")
+async def summarize_ctx(interaction: discord.Interaction, message: discord.Message):
+    text = (message.content or "").strip()
+    if not text:
+        await interaction.response.send_message("這則訊息沒有可摘要的文字。", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        out = await _gemini_text(
+            "你是摘要助手。用繁體中文條列出重點，最多三點，簡潔為主。",
+            text[:6000], db.get_user_model(interaction.user.id))
+        await interaction.followup.send(out[:1900] or "（沒有產生摘要）", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"摘要失敗：{e}", ephemeral=True)
+
+
 async def admin_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
         embed = discord.Embed(
@@ -1478,16 +1639,16 @@ async def on_message(message):
             if is_banned: await message.reply(ban_msg, mention_author=False,
                                               allowed_mentions=discord.AllowedMentions.none()); return
 
-            model_name = DEFAULT_MODEL
+            model_name = db.get_user_model(message.author.id)
 
             if is_tagged:
-                model_name = DEFAULT_MODEL
+                model_name = db.get_user_model(message.author.id)
                 if not msg_content and not message.attachments:
                     await message.reply("👋 Tag 我並輸入文字或上傳檔案。", mention_author=False,
                                         allowed_mentions=discord.AllowedMentions.none())
                     return
             elif is_bound:
-                model_name = DEFAULT_MODEL
+                model_name = db.get_user_model(message.author.id)
 
             # 👇👇👇 附件處理核心修改區 👇👇👇
             input_content = []
