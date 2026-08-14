@@ -214,23 +214,6 @@ class Database:
             print(f"資料庫初始化失敗: {e}")
 
     # --- Helper ---
-    # 找個理由用Presence Intent
-    def should_reply_now(self, member: discord.Member) -> bool:
-        """
-        Presence-aware 回應判斷
-        True  = 允許立即回應
-        False = 延後 / 忽略（除非被 @）
-        """
-        try:
-            status = member.status  # online / idle / dnd / offline
-        except Exception:
-            return True  # 保守：拿不到就回
-
-        # 勿擾或離線 → 不主動回
-        if status in (discord.Status.dnd, discord.Status.offline):
-            return False
-
-        return True
     def check_guild_ban(self, guild_id):
         with self.get_connection() as conn:
             row = conn.execute(
@@ -1568,11 +1551,6 @@ async def on_message(message):
     
     is_tagged = client.user in message.mentions
     is_bound = (channel_id and message.channel.id == channel_id)
-    # Presence-aware 判斷 (已移除以修復綁定頻道不回應問題)
-    # if not is_tagged:
-    #     if not db.should_reply_now(message.author):
-    #         return
-
     if not is_tagged and not is_bound: return
 
     async with message.channel.typing():
