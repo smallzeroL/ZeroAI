@@ -1,3 +1,8 @@
+# ZeroAI 開源版（ZeroAI Open Source Edition）
+# Copyright (c) 2026 一個團隊網路科技工作室 (anTeam Network Studio). All rights reserved.
+# 依「ZeroAI 開源版有限分發授權條款 1.0」提供：可免費非商業使用、修改與免費分發，禁止商業用途；全文見 LICENSE。商業授權：info@anteam.net
+# Licensed under the ZeroAI Open Source Edition Limited Distribution License 1.0 (non-commercial use only); see LICENSE.
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -23,13 +28,13 @@ ImageGenerationModel = None
 # ============================================================
 # 版本資訊
 # ============================================================
-BOT_VERSION = "V3.7-OSS"
-BOT_CHANGELOG = """開源版本次新增:
-• /help - 指令說明
-• /model - 切換 Gemini 模型
-• /memory - 開關對話記憶
-• /clear_memory - 清除本伺服器的對話記憶
-• 右鍵選單:翻譯這則訊息、摘要這則訊息
+BOT_VERSION = "V5.0-OSS"
+BOT_CHANGELOG = """開源版本次更新:
+• 右鍵選單「顯示思考脈絡」：查看 AI 回覆前的思考摘要（只有自己看得到）
+• /model 新增 Gemini 3.5 Flash、3.1 Pro、3.1 Flash-Lite；移除已停用的舊模型
+• 修正權限不足時沒有正確回覆的問題
+• 附件超過 20 MB 時直接提示，不再整則失敗
+• 授權改為「ZeroAI 開源版有限分發授權條款 1.0」
 """
 
 # --- ⚙️ 設定區域 ---
@@ -52,10 +57,13 @@ PREMIUM_MODEL = DEFAULT_MODEL
 # /model 可切換的 Gemini 模型（key -> 顯示名稱）
 TEXT_MODELS = {
     'gemini-2.5-flash': 'Gemini 2.5 Flash（快速，預設）',
-    'gemini-2.5-pro': 'Gemini 2.5 Pro（較強推理）',
-    'gemini-2.0-flash': 'Gemini 2.0 Flash',
-    'gemini-flash-latest': 'Gemini Flash（最新）',
+    'gemini-3.5-flash': 'Gemini 3.5 Flash（新一代，快速）',
+    'gemini-3.1-pro-preview': 'Gemini 3.1 Pro（較強推理）',
+    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite（最省）',
+    'gemini-flash-latest': 'Gemini Flash（跟隨最新版）',
 }
+# 單一附件上限：Gemini 一次請求的內嵌資料約 20 MB，超過會整則失敗
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 IMAGE_MODEL_FLASH = 'gemini-2.5-flash-image'
 IMAGE_MODEL_PRO = IMAGE_MODEL_FLASH
 # Imagen 模型（用於成人圖片生成）
@@ -91,7 +99,10 @@ print("ℹ️ 開源版已啟用：Vertex AI 路徑已停用，Imagen 會自動�
 
 # --- 🗄️ 資料庫管理類別 ---
 class Database:
-    def __init__(self, db_name="bot_data.db"):
+    # 預設檔名刻意與正式版的 bot_data.db 不同。
+    # 這個開源版是可以直接執行的，若兩者共用同一個 SQLite 檔，
+    # 兩個程序同時寫入會把資料庫寫壞（頁面層級的損壞，修不回來）。
+    def __init__(self, db_name="bot_data_oss.db"):
         self.db_name = db_name
         self.init_db()
 
@@ -1403,10 +1414,6 @@ async def draw(interaction: discord.Interaction, prompt: str):
         await interaction.followup.send(embed=embed)
 
 
-# Error Handling
-@set_prompt.error
-@bind.error
-@unbind.error
 async def _gemini_text(system_prompt: str, user_text: str, model_key: str = None) -> str:
     """單次文字生成（不帶記憶、不帶工具），給翻譯／摘要這類一次性任務用。"""
     model_key = model_key if model_key in TEXT_MODELS else DEFAULT_MODEL
@@ -1441,7 +1448,8 @@ async def help_cmd(interaction: discord.Interaction):
         inline=False)
     embed.add_field(
         name="右鍵選單",
-        value="對任何訊息按右鍵 → 應用程式 → 可選「翻譯這則訊息」或「摘要這則訊息」。",
+        value=("對任何訊息按右鍵 → 應用程式 → 可選「翻譯這則訊息」或「摘要這則訊息」。\n"
+               "對我的回覆按右鍵 → 應用程式 →「顯示思考脈絡」，看我回答前怎麼想（只有你看得到）。"),
         inline=False)
     embed.add_field(name="本版更新", value=BOT_CHANGELOG, inline=False)
     embed.set_footer(text="開源版僅使用 Gemini；完整版另含多模型與社群管理功能。")
@@ -1515,6 +1523,12 @@ async def summarize_ctx(interaction: discord.Interaction, message: discord.Messa
         await interaction.followup.send(f"摘要失敗：{e}", ephemeral=True)
 
 
+# 管理員指令的錯誤處理（權限不足時回覆說明，其他錯誤記下來並告知使用者）
+@set_prompt.error
+@bind.error
+@unbind.error
+@memory_cmd.error
+@clear_memory_cmd.error
 async def admin_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
         embed = discord.Embed(
@@ -1522,7 +1536,59 @@ async def admin_error(interaction: discord.Interaction, error):
             description="此指令需要**伺服器管理員**權限才能使用。",
             color=discord.Color.red()
         )
+    else:
+        print(f"指令錯誤：{type(error).__name__}: {error}")
+        embed = discord.Embed(description="⚠️ 指令執行失敗，請稍後再試。", color=discord.Color.red())
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed, ephemeral=True)
+    else:
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+# ── 思考脈絡 ──────────────────────────────────────────
+# Gemini 會在回答前先思考。回覆只放答案，思考摘要另外存在記憶體，想看的人對回覆
+# 按右鍵選「顯示思考脈絡」（只有自己看得到）。重啟後就沒了，這是「當下想看」的東西。
+THINKING_KEEP = 500
+_thinking_store: dict = {}          # 回覆訊息 id -> 思考摘要
+
+
+def extract_thoughts(response) -> str:
+    """從 Gemini 回應取出思考摘要（part.thought 為 True 的文字）。沒有就回空字串。"""
+    try:
+        parts = response.candidates[0].content.parts or []
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    return "\n".join(p.text for p in parts if getattr(p, "thought", False) and p.text).strip()
+
+
+def remember_thoughts(messages, thoughts: str) -> None:
+    if not thoughts:
+        return
+    for m in messages:
+        if getattr(m, "id", None):
+            _thinking_store[m.id] = thoughts[:12000]
+    while len(_thinking_store) > THINKING_KEEP:
+        _thinking_store.pop(next(iter(_thinking_store)))
+
+
+@client.tree.context_menu(name="顯示思考脈絡")
+async def show_thinking_ctx(interaction: discord.Interaction, message: discord.Message):
+    if message.author.id != (client.user.id if client.user else 0):
+        await interaction.response.send_message("只能對 ZeroAI 的回覆使用這個功能。", ephemeral=True)
+        return
+    text = _thinking_store.get(message.id)
+    if not text:
+        await interaction.response.send_message(
+            "這則訊息沒有記錄到思考過程——可能該模型沒有提供思考摘要，或 Bot 重啟過、訊息太舊。",
+            ephemeral=True)
+        return
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)][:3]
+    await interaction.response.send_message(
+        embed=discord.Embed(title="🧠 思考脈絡", description=chunks[0], color=discord.Color.blurple()),
+        ephemeral=True)
+    for c in chunks[1:]:
+        await interaction.followup.send(embed=discord.Embed(description=c, color=discord.Color.blurple()),
+                                        ephemeral=True)
 
 
 # --- 📨 訊息監聽 ---
@@ -1634,6 +1700,11 @@ async def on_message(message):
 
             if message.attachments:
                 for attachment in message.attachments:
+                    if attachment.size > MAX_ATTACHMENT_BYTES:
+                        await message.reply(
+                            f"⚠️ `{attachment.filename}` 超過 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB，已略過。",
+                            mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                        continue
                     try:
                         file_bytes = await attachment.read()
                         filename = attachment.filename
@@ -1701,14 +1772,25 @@ async def on_message(message):
                     input_content.insert(0, history_text)
                 
 
-            response = await client_genai.aio.models.generate_content(
-                model=model_name, contents=input_content,
-                config=types.GenerateContentConfig(system_instruction=system_prompt,
-                                                   tools=[types.Tool(google_search=types.GoogleSearch())])
-            )
+            search_tool = [types.Tool(google_search=types.GoogleSearch())]
+            try:
+                response = await client_genai.aio.models.generate_content(
+                    model=model_name, contents=input_content,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt, tools=search_tool,
+                        thinking_config=types.ThinkingConfig(include_thoughts=True)))
+            except Exception as e:
+                # 不支援思考的模型會回 INVALID_ARGUMENT：拿掉思考設定再試一次
+                if "think" not in str(e).lower():
+                    raise
+                response = await client_genai.aio.models.generate_content(
+                    model=model_name, contents=input_content,
+                    config=types.GenerateContentConfig(system_instruction=system_prompt, tools=search_tool))
+            thoughts = extract_thoughts(response)
+            sent_replies = []
 
             db.increment_stat('total_messages')
-            resp_text = response.text
+            resp_text = response.text or ""
             
             # 開源版不使用 Premium 文字配額扣點
             
@@ -1740,18 +1822,18 @@ async def on_message(message):
                 if len(resp_text) > 2000:
                     # 回答本身就超過限制，需要分段發送
                     for i in range(0, len(resp_text), 2000):
-                        await message.reply(
+                        sent_replies.append(await message.reply(
                             resp_text[i:i + 2000],
                             mention_author=False,
                             allowed_mentions=discord.AllowedMentions.none()
-                        )
+                        ))
                 else:
                     # 回答本身不超過限制，直接發送
-                    await message.reply(
+                    sent_replies.append(await message.reply(
                         resp_text,
                         mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none()
-                    )
+                    ))
                 
                 # 單獨發送參考資料連結（統整成一個訊息）
                 if sources:
@@ -1772,11 +1854,12 @@ async def on_message(message):
                         )
             else:
                 # 沒超過限制，正常發送（包含參考資料）
-                await message.reply(
+                sent_replies.append(await message.reply(
                     combined_text,
                     mention_author=False,
                     allowed_mentions=discord.AllowedMentions.none()
-                )
+                ))
+            remember_thoughts(sent_replies, thoughts)
 
         except Exception as e:
             print(f"Message Error: {e}")
